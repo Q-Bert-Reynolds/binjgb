@@ -77,6 +77,8 @@ typedef struct Host {
   JoypadPlayback joypad_playback;
   Ticks last_ticks;
   Bool key_state[HOST_KEYCODE_COUNT];
+  Bool ps2_key_down[HOST_KEYCODE_COUNT]; /* Pressed on the PS/2 keyboard. */
+  Bool ps2_caps_lock; /* Caps Lock state as of the last key event. */
 } Host;
 
 static Emulator* host_get_emulator(Host* host) {
@@ -193,7 +195,7 @@ static PS2ScanCode ps2_keyboard_make_code(HostKeycode keycode, Bool* extended) {
 }
 
 /* Queues the full make (press) or break (release) sequence for |keycode|.
- * Returns FALSE if the key is unmapped. */
+ * Returns FALSE if the key is unmapped or the sequence didn't fit. */
 static Bool ps2_keyboard_send_key(Emulator* e, HostKeycode keycode,
                                   Bool released) {
   Bool extended;
@@ -202,27 +204,44 @@ static Bool ps2_keyboard_send_key(Emulator* e, HostKeycode keycode,
     return FALSE;
   }
 
-  if (extended) {
-    emulator_queue_ps2_scan_code(e, PS2_SCANCODE_EXTENDED);
-  }
-  if (released) {
-    emulator_queue_ps2_scan_code(e, PS2_SCANCODE_BREAK);
-  }
-  emulator_queue_ps2_scan_code(e, code);
-  return TRUE;
+  return emulator_queue_ps2_key(e, code, extended, released);
 }
 
 /* While Caps Lock is on, keys go to the emulated PS/2 keyboard instead of the
- * joypad and hotkeys. Returns TRUE if the event was consumed. */
+ * joypad and hotkeys. A key pressed on the PS/2 keyboard is also released
+ * there, even if Caps Lock has been turned off since. Returns TRUE if the
+ * event was consumed. */
 static Bool host_send_ps2_key(Host* host, const SDL_KeyboardEvent* key,
                               HostKeycode keycode) {
   Emulator* e = host_get_emulator(host);
+  Bool caps_lock = (SDL_GetModState() & KMOD_CAPS) != 0;
+  if (caps_lock && !host->ps2_caps_lock) {
+    /* Starting to type again: drop keys the game never read last time. */
+    emulator_clear_ps2_queue(e);
+  }
+  host->ps2_caps_lock = caps_lock;
+
   if (!emulator_get_ps2_keyboard_connected(e) || key->repeat ||
-      keycode == HOST_KEYCODE_CAPSLOCK || !(SDL_GetModState() & KMOD_CAPS)) {
+      keycode == HOST_KEYCODE_CAPSLOCK) {
     return FALSE;
   }
 
-  return ps2_keyboard_send_key(e, keycode, key->type == SDL_KEYUP);
+  if (key->type == SDL_KEYUP) {
+    if (!host->ps2_key_down[keycode]) {
+      return FALSE;
+    }
+    host->ps2_key_down[keycode] = FALSE;
+    ps2_keyboard_send_key(e, keycode, TRUE);
+    return TRUE;
+  }
+
+  Bool extended;
+  if (!caps_lock ||
+      ps2_keyboard_make_code(keycode, &extended) == PS2_SCANCODE_UNKNOWN) {
+    return FALSE;
+  }
+  host->ps2_key_down[keycode] = ps2_keyboard_send_key(e, keycode, FALSE);
+  return TRUE;
 }
 
 Bool host_poll_events(Host* host) {
@@ -238,10 +257,6 @@ Bool host_poll_events(Host* host) {
         HostKeycode keycode = scancode_to_keycode(event.key.keysym.scancode);
         if (!host_ui_capture_keyboard(host->ui) &&
             host_send_ps2_key(host, &event.key, keycode)) {
-          /* Still release joypad buttons held before Caps Lock was on. */
-          if (event.type == SDL_KEYUP) {
-            host->key_state[keycode] = FALSE;
-          }
           break;
         }
         if (!host_ui_capture_keyboard(host->ui)) {

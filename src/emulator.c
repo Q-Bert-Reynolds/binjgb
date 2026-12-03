@@ -2641,18 +2641,20 @@ static void write_io(Emulator* e, MaskedAddress addr, u8 value) {
       break;
     case IO_SC_ADDR:
       serial_synchronize(e);
+      if (SERIAL.external_active) {
+        /* The keyboard's byte was cut off; it will be sent again. */
+        ps2_keyboard_end_serial_byte(&e->ps2_keyboard, FALSE);
+        SERIAL.external_active = FALSE;
+      }
       SERIAL.transferring = UNPACK(value, SC_TRANSFER_START);
       SERIAL.clock = UNPACK(value, SC_SHIFT_CLOCK);
-      SERIAL.external_active = FALSE;
       if (SERIAL.transferring) {
         SERIAL.tick_count = 0;
         SERIAL.transferred_bits = 0;
         if (SERIAL.clock == SERIAL_CLOCK_INTERNAL) {
-          /* Nothing drives the data line unless the keyboard has data. */
-          if (!ps2_keyboard_pop_serial_byte(&e->ps2_keyboard,
-                                            &SERIAL.incoming)) {
-            SERIAL.incoming = 0xff;
-          }
+          /* The keyboard only sends with its own clock, so nothing drives the
+           * data line. */
+          SERIAL.incoming = 0xff;
         } else {
           serial_start_external_transfer(e);
         }
@@ -4082,7 +4084,7 @@ static Bool serial_start_external_transfer(Emulator* e) {
   if (!SERIAL.transferring || SERIAL.clock != SERIAL_CLOCK_EXTERNAL || SERIAL.external_active) {
     return FALSE;
   }
-  if (!ps2_keyboard_pop_serial_byte(&e->ps2_keyboard, &SERIAL.incoming)) {
+  if (!ps2_keyboard_begin_serial_byte(&e->ps2_keyboard, &SERIAL.incoming)) {
     return FALSE;
   }
   SERIAL.external_active = TRUE;
@@ -4112,8 +4114,11 @@ static void serial_synchronize(Emulator* e) {
           SERIAL.incoming = (SERIAL.incoming << 1) | 1;
           SERIAL.transferred_bits++;
           if (VALUE_WRAPPED(SERIAL.transferred_bits, 8)) {
+            if (SERIAL.external_active) {
+              ps2_keyboard_end_serial_byte(&e->ps2_keyboard, TRUE);
+              SERIAL.external_active = FALSE;
+            }
             SERIAL.transferring = 0;
-            SERIAL.external_active = FALSE;
             INTR.new_if |= IF_SERIAL;
             SERIAL.sync_ticks = TICKS - delta_ticks;
             calculate_next_serial_intr(e);
@@ -5154,15 +5159,28 @@ error:
   return NULL;
 }
 
-Bool emulator_queue_ps2_scan_code(Emulator* e, PS2ScanCode scan_code) {
-  if (!ps2_keyboard_queue_scan_code(&e->ps2_keyboard, scan_code)) {
-    return FALSE;
-  }
-  /* The game may already be waiting for a byte. */
+/* Called after new scan codes are queued: the game may already be waiting for
+ * a byte. */
+static void ps2_keyboard_kick(Emulator* e) {
   serial_synchronize(e);
   if (serial_start_external_transfer(e)) {
     calculate_next_serial_intr(e);
   }
+}
+
+Bool emulator_queue_ps2_scan_code(Emulator* e, PS2ScanCode scan_code) {
+  if (!ps2_keyboard_queue_scan_codes(&e->ps2_keyboard, &scan_code, 1)) {
+    return FALSE;
+  }
+  ps2_keyboard_kick(e);
+  return TRUE;
+}
+
+Bool emulator_queue_ps2_key(Emulator* e, PS2ScanCode code, Bool extended, Bool released) {
+  if (!ps2_keyboard_queue_key(&e->ps2_keyboard, code, extended, released)) {
+    return FALSE;
+  }
+  ps2_keyboard_kick(e);
   return TRUE;
 }
 
@@ -5177,10 +5195,10 @@ void emulator_set_ps2_keyboard_connected(Emulator* e, Bool connected) {
   }
   kb->connected = connected;
   if (!connected) {
-    emulator_clear_ps2_queue(e);
     /* Unplugging stops the clock, so a byte that was being shifted in never
      * finishes; the game keeps waiting, as on hardware. */
     serial_synchronize(e);
+    ps2_keyboard_reset(kb);
     if (SERIAL.external_active) {
       SERIAL.external_active = FALSE;
       calculate_next_serial_intr(e);

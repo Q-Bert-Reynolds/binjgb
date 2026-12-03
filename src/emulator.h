@@ -216,6 +216,11 @@ Bool emulator_get_ps2_keyboard_connected(Emulator*);
  * Prefixes (PS2_SCANCODE_EXTENDED, PS2_SCANCODE_BREAK) are queued as separate
  * bytes. Returns FALSE if the keyboard is disconnected or the queue is full. */
 Bool emulator_queue_ps2_scan_code(Emulator*, PS2ScanCode scan_code);
+/* Queue the full make (press) or break (release) sequence for a key, e.g.
+ * E0 F0 75 to release Up. Either the whole sequence is queued or none of it.
+ * Returns FALSE if the keyboard is disconnected or the queue is full. */
+Bool emulator_queue_ps2_key(Emulator*, PS2ScanCode code, Bool extended,
+                            Bool released);
 void emulator_clear_ps2_queue(Emulator*);
 void emulator_set_config(Emulator*, const EmulatorConfig*);
 EmulatorConfig emulator_get_config(Emulator*);

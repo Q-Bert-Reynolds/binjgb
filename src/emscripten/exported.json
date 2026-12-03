@@ -15,6 +15,7 @@
 "_emulator_get_ticks_f64",
 "_emulator_get_wram_ptr",
 "_emulator_new_simple",
+"_emulator_queue_ps2_key",
 "_emulator_queue_ps2_scan_code",
 "_emulator_read_ext_ram",
 "_emulator_read_mem",

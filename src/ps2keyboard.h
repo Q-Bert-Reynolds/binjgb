@@ -132,18 +132,40 @@ typedef enum PS2ScanCode
 /* PS/2 keyboard attached to the serial port. Each scan code is sent as two
  * externally-clocked serial bytes containing the 11-bit PS/2 frame (start
  * bit, 8 data bits LSB first, odd parity, stop bit). This is host input, so
- * it is not part of the save state. */
+ * it is not part of the save state.
+ *
+ * A scan code stays at the head of the queue until both of its serial bytes
+ * have been fully received, so an interrupted transfer resends the same byte
+ * and the game never sees half a frame. */
 typedef struct Ps2Keyboard {
-  u8 queue[PS2_KEYBOARD_QUEUE_SIZE];
+  u8 queue[PS2_KEYBOARD_QUEUE_SIZE]; /* Scan codes. */
   u8 head;
   u8 tail;
+  u8 frame_byte;  /* Which byte (0 or 1) of the head's frame is sent next. */
+  Bool in_flight; /* The next byte is currently being shifted in. */
   Bool connected;
 } Ps2Keyboard;
 
-/* Low-level queue of serial bytes, used by the emulator's serial port. */
-Bool ps2_keyboard_queue_scan_code(Ps2Keyboard*, PS2ScanCode scan_code);
-Bool ps2_keyboard_pop_serial_byte(Ps2Keyboard*, u8* out_byte);
+/* Queues |count| scan codes, either all of them or none. Returns FALSE if the
+ * keyboard is disconnected or there isn't room for all of them. */
+Bool ps2_keyboard_queue_scan_codes(Ps2Keyboard*, const PS2ScanCode* codes,
+                                   u32 count);
+
+/* Queues the full make (press) or break (release) sequence for a key:
+ * [PS2_SCANCODE_EXTENDED] [PS2_SCANCODE_BREAK] |code|. All or nothing. */
+Bool ps2_keyboard_queue_key(Ps2Keyboard*, PS2ScanCode code, Bool extended,
+                            Bool released);
+
+/* Used by the emulator's serial port. begin returns the next serial byte to
+ * shift in, if any. end is called when that byte finishes (|completed|) or
+ * the transfer is abandoned, in which case the byte is sent again. */
+Bool ps2_keyboard_begin_serial_byte(Ps2Keyboard*, u8* out_byte);
+void ps2_keyboard_end_serial_byte(Ps2Keyboard*, Bool completed);
+
+/* Drops queued scan codes, except one whose frame has already started. */
 void ps2_keyboard_clear(Ps2Keyboard*);
+/* Drops everything, including a partially sent frame (e.g. when unplugged). */
+void ps2_keyboard_reset(Ps2Keyboard*);
 
 #ifdef __cplusplus
 }
